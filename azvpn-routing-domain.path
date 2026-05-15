@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch systemd-resolved link state for Azure VPN tunnels
+
+[Path]
+PathChanged=/run/systemd/resolve/netif
+PathModified=/run/systemd/resolve/netif
+
+[Install]
+WantedBy=multi-user.target

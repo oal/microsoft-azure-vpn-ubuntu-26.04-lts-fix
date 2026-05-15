@@ -12,6 +12,12 @@ RULE_SRC="$SCRIPT_DIR/49-azurevpn-resolved.rules"
 RULE_DST="/etc/polkit-1/rules.d/49-azurevpn-resolved.rules"
 CLIENT_BIN="/opt/microsoft/microsoft-azurevpnclient/microsoft-azurevpnclient"
 VENDOR_RULE="/usr/share/polkit-1/rules.d/microsoft-azurevpnclient.rules"
+ROUTING_SCRIPT_SRC="$SCRIPT_DIR/azvpn-routing-domain"
+ROUTING_SCRIPT_DST="/usr/local/sbin/azvpn-routing-domain"
+ROUTING_PATH_SRC="$SCRIPT_DIR/azvpn-routing-domain.path"
+ROUTING_PATH_DST="/etc/systemd/system/azvpn-routing-domain.path"
+ROUTING_SVC_SRC="$SCRIPT_DIR/azvpn-routing-domain.service"
+ROUTING_SVC_DST="/etc/systemd/system/azvpn-routing-domain.service"
 
 fail()   { echo "ERROR: $*" >&2; exit 1; }
 ok()     { echo "  OK   $*"; }
@@ -56,14 +62,28 @@ else
      and re-run as: sudo $0 /path/to/microsoft-azurevpnclient_*.deb"
 fi
 
-echo "[3/4] Install polkit rule"
+echo "[3/5] Install polkit rule"
 install -m 644 -o root -g root "$RULE_SRC" "$RULE_DST"
 ok "installed $RULE_DST"
 if [ -f "$VENDOR_RULE" ]; then
     info "vendor rule still present at $VENDOR_RULE (harmless — /etc wins)"
 fi
 
-echo "[4/4] Verify"
+echo "[4/5] Install routing-domain auto-applier"
+# Microsoft's client sets DNS on the tunnel link but no routing domain,
+# so systemd-resolved keeps sending queries to the wifi/ethernet DNS.
+# This watches systemd-resolved's link state and applies '~.' (catch-all
+# routing domain) to any tun interface that comes up with DNS configured.
+install -m 755 -o root -g root "$ROUTING_SCRIPT_SRC" "$ROUTING_SCRIPT_DST"
+install -m 644 -o root -g root "$ROUTING_PATH_SRC"   "$ROUTING_PATH_DST"
+install -m 644 -o root -g root "$ROUTING_SVC_SRC"    "$ROUTING_SVC_DST"
+systemctl daemon-reload
+systemctl enable --now azvpn-routing-domain.path
+ok "installed and enabled azvpn-routing-domain.path"
+# Fire once now in case a tunnel is already up.
+systemctl start azvpn-routing-domain.service || true
+
+echo "[5/5] Verify"
 [ -r "$RULE_DST" ] || fail "rule file not readable by polkitd"
 ok "rule file in place"
 # pkcheck can't simulate a third-party D-Bus subject, so we settle for a
@@ -85,9 +105,9 @@ Done. Next steps (as your normal user, not root):
   2. + → Import → select your .xml profile.
   3. Click the profile → Connect → sign in via the browser tab.
   4. Verify:
-       ip -br addr | grep -v ' DOWN '
-       resolvectl status <vpn-interface>
+       resolvectl status                    # check tunnel link has your DNS + '~.'
+       resolvectl query <some-private-name> # should resolve via the tunnel link
 
-If DNS still fails, follow journalctl while reconnecting:
-  sudo journalctl -u polkit -f
+If DNS still fails, follow logs while reconnecting:
+  sudo journalctl -u polkit -u azvpn-routing-domain.service -f
 EOF

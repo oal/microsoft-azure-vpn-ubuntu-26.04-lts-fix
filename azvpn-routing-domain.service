@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply catch-all routing domain to Azure VPN tunnels
+After=systemd-resolved.service
+Requires=systemd-resolved.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/azvpn-routing-domain

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Apply a catch-all routing domain ('~.') to every tun interface that has
+# DNS configured but no routing domains. Compensates for Microsoft's
+# Azure VPN client setting DNS on the link (SetLinkDNS) but not a routing
+# domain (SetLinkDomains with routing_only=true), which on Linux leaves
+# Azure name resolution to whichever DNS link answers first — usually the
+# wifi, which returns public IPs and breaks private-endpoint connections.
+set -euo pipefail
+
+ip -o link show type tun 2>/dev/null \
+    | awk -F': ' '{print $2}' \
+    | cut -d@ -f1 \
+    | while read -r iface; do
+    [ -n "$iface" ] || continue
+    # Only act on links systemd-resolved knows about (i.e. the VPN client
+    # has called SetLinkDNS on them).
+    resolvectl status "$iface" 2>/dev/null | grep -q '^[[:space:]]*DNS Servers:' || continue
+    # Skip if any routing/search domain is already configured.
+    domains=$(resolvectl domain "$iface" 2>/dev/null | sed 's/^[^:]*:[[:space:]]*//')
+    [ -z "$domains" ] || continue
+    echo "azvpn-routing-domain: setting '~.' on $iface"
+    resolvectl domain "$iface" '~.'
+done

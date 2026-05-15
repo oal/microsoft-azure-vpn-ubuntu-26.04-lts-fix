@@ -1,15 +1,22 @@
-# Azure VPN Client on Linux — DNS fix
+# Azure VPN Client on Linux — DNS fixes
 
-Microsoft's `microsoft-azurevpnclient` package ships a polkit rule that
-doesn't work on recent systemd/polkit. The OpenVPN tunnel comes up, but
-DNS setup fails with:
+Microsoft's `microsoft-azurevpnclient` package on Linux has two DNS
+problems out of the box:
 
-```
-Failure connecting profile: Failure in setting DNS: Permission denied
-```
+1. **DNS configuration fails with "Permission denied".** The polkit rule
+   shipped in the .deb doesn't work on recent systemd/polkit, so the
+   client can't call SetLinkDNS over D-Bus. The OpenVPN tunnel comes up,
+   but DNS never gets configured on the tunnel link.
 
-This repo replaces the broken rule with a working one. Verified on
-Ubuntu 26.04 / polkit 127 / systemd 259.
+2. **Even after #1 is fixed, private endpoints still resolve to public
+   IPs.** The client sets a DNS server on the link but not a routing
+   domain, so systemd-resolved keeps sending queries to your wifi/ethernet
+   DNS in parallel. The wifi DNS responds first with the public IP, so
+   apps connect to the public endpoint — which Azure rejects when "deny
+   public network access" is on. You see errors like *"Connection was
+   denied because Deny Public Network Access is set to Yes"*.
+
+This repo fixes both. Verified on Ubuntu 26.04 / polkit 127 / systemd 259.
 
 ## Install
 
@@ -46,24 +53,38 @@ Entra ID sign-in.
 
 ## Files
 
-- `install.sh` — idempotent installer. Prerequisite check, optional
-  `.deb` install, polkit rule deploy, post-install validation.
-- `49-azurevpn-resolved.rules` — the polkit rule that gets dropped into
-  `/etc/polkit-1/rules.d/`. See the comment at the top for the root cause.
+- `install.sh` — idempotent installer. Prereq check, optional `.deb`
+  install, deploys both fixes, validates.
+- `49-azurevpn-resolved.rules` — the polkit rule. Goes to
+  `/etc/polkit-1/rules.d/`. See its top comment for the root cause.
+- `azvpn-routing-domain` — a small script that applies a catch-all
+  routing domain (`~.`) to any tun interface that has DNS configured
+  but no routing domains. Installed to `/usr/local/sbin/`.
+- `azvpn-routing-domain.path` + `azvpn-routing-domain.service` — a
+  systemd path unit watching `/run/systemd/resolve/netif/` and a
+  oneshot service that runs the script. The path unit fires whenever
+  systemd-resolved gets a new link configuration, so the routing domain
+  is applied automatically on every VPN connect — no daemon needed.
 
 ## Troubleshooting
 
-- **DNS still fails after install.** Watch polkit while reconnecting:
-  `sudo journalctl -u polkit -f`. If you see no entry at all, the
-  action IDs may differ on your distro — run `pkaction | grep resolve1`
-  and update the rule.
+- **DNS still fails after install ("Permission denied").** Watch polkit
+  while reconnecting: `sudo journalctl -u polkit -f`. If you see no
+  entry at all, the action IDs may differ on your distro — run
+  `pkaction | grep resolve1` and update the rule to match.
+- **Tunnel up, but Azure resources resolve to public IPs.** Check that
+  the routing-domain service ran: `systemctl status
+  azvpn-routing-domain.service`. Then `resolvectl status` and confirm
+  your tunnel link has `DNS Domain: ~.`. If not, run the service
+  manually with `sudo systemctl start azvpn-routing-domain.service` and
+  re-check.
 - **Tunnel won't establish (TLS errors, connection reset).** Not a DNS
   issue. Check `/var/log/azurevpnclient/AzureVPNClient.log` for the real
   cause (stale `.xml` profile, account not authorised on the gateway).
-- **Connected but Azure portal says "not allowed by RBAC".** Unrelated
-  to the VPN. The VPN gives you network reach to private endpoints; it
-  doesn't grant Azure role assignments. In the portal: resource →
-  Access control (IAM) → View my access.
+- **Connected, DNS resolves to private IPs, but Azure portal says
+  "not allowed by RBAC".** Unrelated to the VPN. The VPN gives you
+  network reach; it doesn't grant Azure role assignments. In the
+  portal: resource → Access control (IAM) → View my access.
 
 ## Re-applying after package updates
 
