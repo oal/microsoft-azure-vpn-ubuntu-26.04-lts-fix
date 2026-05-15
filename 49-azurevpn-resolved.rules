@@ -1,0 +1,31 @@
+/*
+ * Polkit rule overriding the broken one shipped by
+ * microsoft-azurevpnclient_3.0.0_amd64.deb.
+ *
+ * The vendor rule (/usr/share/polkit-1/rules.d/microsoft-azurevpnclient.rules)
+ * uses polkit.addAdminRule and matches on action.lookup("program"), but:
+ *   1) addAdminRule only declares admin identities for auth_admin*-gated
+ *      actions; it does not bypass authentication.
+ *   2) systemd-resolved never sets a "program" detail on the polkit request,
+ *      so the lookup always returns null and the rule never fires.
+ *
+ * The Azure VPN client therefore fails to call SetLinkDNS/SetLinkDomains on
+ * systemd-resolved over D-Bus and reports "Failure in setting DNS:
+ * Permission denied".
+ *
+ * Files in /etc/polkit-1/rules.d have higher priority than /usr/share, so
+ * this file overrides the vendor rule. We grant the four resolve1 actions
+ * the client needs, gated on the request coming from a local, active
+ * session (i.e. the desktop user).
+ */
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.resolve1.set-dns-servers" &&
+        action.id !== "org.freedesktop.resolve1.set-domains" &&
+        action.id !== "org.freedesktop.resolve1.set-default-route" &&
+        action.id !== "org.freedesktop.resolve1.revert") {
+        return;
+    }
+    if (subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
